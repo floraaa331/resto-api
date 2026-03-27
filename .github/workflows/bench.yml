@@ -1,0 +1,65 @@
+name: Benchmark
+
+on:
+  push:
+    branches: [main, master]
+
+jobs:
+  bench:
+    name: k6 Smoke Benchmark
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copy env file
+        run: cp .env.example .env
+
+      - name: Start services
+        run: docker compose up -d --build --wait
+        timeout-minutes: 10
+
+      - name: Wait for API to be healthy
+        run: |
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8080/health; then
+              echo "API is healthy"
+              break
+            fi
+            echo "Waiting for API... attempt $i"
+            sleep 5
+          done
+
+      - name: Install k6
+        run: |
+          sudo gpg -k
+          sudo gpg --no-default-keyring \
+            --keyring /usr/share/keyrings/k6-archive-keyring.gpg \
+            --keyserver hkp://keyserver.ubuntu.com:80 \
+            --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69
+          echo "deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main" \
+            | sudo tee /etc/apt/sources.list.d/k6.list
+          sudo apt-get update
+          sudo apt-get install -y k6
+
+      - name: Run smoke test
+        env:
+          API_BASE_URL: http://localhost:8080
+          RESTAURANT_SECRET: restaurant-secret-key
+        run: |
+          k6 run \
+            --env API_BASE_URL=$API_BASE_URL \
+            --env RESTAURANT_SECRET=$RESTAURANT_SECRET \
+            --out json=bench-results.json \
+            k6/smoke_test.js
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-results-${{ github.sha }}
+          path: bench-results.json
+          retention-days: 30
+
+      - name: Tear down services
+        if: always()
+        run: docker compose down -v
