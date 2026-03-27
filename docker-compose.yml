@@ -1,0 +1,94 @@
+networks:
+  resto-net:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+
+services:
+  # ── PostgreSQL ───────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: resto-postgres
+    restart: unless-stopped
+    networks:
+      - resto-net
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: resto
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: restodb
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U resto -d restodb"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Redis ────────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: resto-redis
+    restart: unless-stopped
+    networks:
+      - resto-net
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    command: redis-server --save 60 1 --loglevel warning
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── API ──────────────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+    container_name: resto-api
+    restart: unless-stopped
+    networks:
+      - resto-net
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://resto:secret@postgres:5432/restodb
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ── k6 load testing ──────────────────────────────────────────────────────────
+  k6:
+    image: grafana/k6:latest
+    container_name: resto-k6
+    networks:
+      - resto-net
+    volumes:
+      - ./k6:/scripts
+    environment:
+      API_BASE_URL: http://api:8080
+      JWT_SECRET: super-secret-jwt-key-change-in-production
+      RESTAURANT_SECRET: restaurant-secret-key
+    depends_on:
+      api:
+        condition: service_healthy
+    profiles:
+      - bench
+    entrypoint: ["k6", "run", "/scripts/load_test.js"]
